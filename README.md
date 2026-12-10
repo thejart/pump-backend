@@ -45,7 +45,7 @@ flowchart LR
 ## Scripts Overview
 - `flush.php` This is the endpoint that the pump monitor's HTTP request will hit. It's responsible for parsing out the query params, determining the type of request (startup, pumping or healthcheck) and inserting a row into a database table.
 - `shitshow.php` This is an endpoint used to display recent requests in a graph format (see below for more info).
-- `wipecheck.php` This is an optional script that should be cron'd. It will monitor recent usage and send a text message via [Textbelt](https://textbelt.com/) if any thresholds have been met.
+- `wipecheck.php` This is an optional script that should be cron'd. It will monitor recent usage and send a text message via [Textbelt](https://textbelt.com/) if any thresholds have been met. If a text fails to send (eg. no internet, out of quota), it's saved to `.wipecheck-pending.json` next to your `.env` (so that directory must be writable by the cron user) and resent on every subsequent run, noting how long it's been undelivered, until it gets through. Optionally add a more frequent `--retry-only` cron entry that only resends a pending text, eg. `30 * * * * php /path/to/wipecheck.php /path/to/.env --retry-only` (offset from the main job's minute so the two don't race).
 - `vacation.php` This endpoint lets you set a "vacation end date" that suppresses the *no recent pumping* alert until that date passes (handy when nobody's home to fill the basin). The healthcheck and database-down alerts stay active so you still learn if the monitor itself dies while you're away. See below for usage.
 
 ## Getting Started

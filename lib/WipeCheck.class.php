@@ -3,6 +3,7 @@ require_once __DIR__ . '/BaseShit.class.php';
 
 class WipeCheck extends BaseShit {
     const SUMMARY_TEXT_CADENCE_IN_DAYS = 7;
+    const PENDING_STATE_FILENAME = '.wipecheck-pending.json';
 
     /** @var bool */
     private $isAnAlert = false;
@@ -14,11 +15,15 @@ class WipeCheck extends BaseShit {
     private $day;
     /** @var bool */
     private $debug = false;
+    /** @var string */
+    private $pendingStatePath;
 
     public function __construct($envFile) {
         error_log("Wipe log: " . date('Y-m-d H:i:s'));
 
         parent::__construct($envFile, true);
+        // Undelivered texts are tracked on disk rather than in MySQL, since "MySQL is down" is itself an alert
+        $this->pendingStatePath = dirname($envFile) . '/' . self::PENDING_STATE_FILENAME;
         $this->hour = (int)date("H"); // 00 through 23
         $this->day = (int)date("N");  // 1 through 7, Mon through Sun
     }
@@ -79,6 +84,75 @@ class WipeCheck extends BaseShit {
             return "[POOP ALERT!]\n" . implode('; ', $this->notifications);
         } else {
             return "[weekly summary]\n" . implode('; ', $this->notifications);
+        }
+    }
+
+    // Sends the given message (or null if there's nothing new to report), folding in any previously undelivered
+    // message. A failed send is persisted so the next run (or a --retry-only run) tries again; a successful send
+    // clears it. Returns true if there was nothing to send or the send succeeded.
+    public function notify(?string $message) : bool {
+        $pending = $this->loadPendingState();
+        if (is_null($message) && is_null($pending)) {
+            return true;
+        }
+
+        $outgoing = is_null($pending) ? $message : $this->buildRetryMessage($message, $pending);
+
+        if ($this->sendText($outgoing)) {
+            $this->clearPendingState();
+            return true;
+        }
+
+        $this->savePendingState([
+            'first_failed_at' => $pending['first_failed_at'] ?? time(),
+            'attempts' => ($pending['attempts'] ?? 0) + 1,
+            'message' => $pending['message'] ?? $message,
+        ]);
+        error_log("[UNDELIVERED] text failed to send; will retry on the next run");
+        return false;
+    }
+
+    public function getPendingStatePath() : string {
+        return $this->pendingStatePath;
+    }
+
+    private function buildRetryMessage(?string $message, array $pending) : string {
+        $since = date("M jS @ g:ia", $pending['first_failed_at']);
+        $note = "Undelivered since {$since} ({$pending['attempts']} failed attempts)";
+
+        if (is_null($message) || $message === $pending['message']) {
+            return "{$pending['message']}\n--\n{$note}";
+        }
+
+        return "{$message}\n--\n{$note}:\n{$pending['message']}";
+    }
+
+    private function loadPendingState() : ?array {
+        if (!file_exists($this->pendingStatePath)) {
+            return null;
+        }
+
+        $state = json_decode((string)@file_get_contents($this->pendingStatePath), true);
+        if (!is_array($state) || !isset($state['first_failed_at'], $state['attempts'], $state['message'])) {
+            // Never let a corrupt state file block a fresh alert
+            error_log("Ignoring unreadable pending text state in {$this->pendingStatePath}");
+            return null;
+        }
+
+        return $state;
+    }
+
+    private function savePendingState(array $state) : void {
+        // Write-then-rename so a crash mid-write can't leave a corrupt state file
+        $tmpPath = $this->pendingStatePath . '.tmp';
+        if (@file_put_contents($tmpPath, json_encode($state)) === false || !@rename($tmpPath, $this->pendingStatePath)) {
+            error_log("Unable to persist pending text state to {$this->pendingStatePath}");
+        }
+    }
+
+    private function clearPendingState() : void {
+        if (file_exists($this->pendingStatePath)) {
+            @unlink($this->pendingStatePath);
         }
     }
 
