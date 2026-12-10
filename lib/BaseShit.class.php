@@ -130,12 +130,15 @@ class BaseShit {
 
     // Sends an SMS via Textbelt to every configured recipient. Requires the texting secrets
     // to have been parsed (construct with $shouldParseTextingSecrets = true).
+    // Returns true only if Textbelt confirmed delivery to every recipient. A curl failure (eg. no internet),
+    // an unparseable response or a {"success":false} response (eg. out of quota) all count as a failure.
     public function sendText($message) {
         if (empty($this->text_numbers)) {
             error_log("No text recipients configured; skipping SMS");
-            return;
+            return false;
         }
 
+        $allSucceeded = true;
         foreach ($this->text_numbers as $number) {
             $number = trim($number);
             if ($number === '') {
@@ -153,9 +156,23 @@ class BaseShit {
             ]));
             curl_setopt($handler, CURLOPT_RETURNTRANSFER, true);
             $response = curl_exec($handler);
+            $curlError = curl_error($handler);
             curl_close($handler);
+
+            if ($response === false) {
+                error_log("texting {$number} failed: {$curlError}");
+                $allSucceeded = false;
+                continue;
+            }
+
             error_log("texting {$number}: {$response}");
+            $decoded = json_decode($response, true);
+            if (!is_array($decoded) || ($decoded['success'] ?? false) !== true) {
+                $allSucceeded = false;
+            }
         }
+
+        return $allSucceeded;
     }
 
     protected function getXDaysOfRecentEvents(int $numberOfDays) {
